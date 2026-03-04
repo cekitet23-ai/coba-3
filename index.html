@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <title>Dashboard Listrik MQTT</title>
+  <script src="https://unpkg.com/paho-mqtt/mqttws31.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body { font-family: "Segoe UI", sans-serif; background: #f4f6f8; margin:0; padding:2rem;}
+    h1 { text-align:center; color:#333; margin-bottom:1rem;}
+    .status { text-align:center; margin-bottom:1rem; font-weight:bold;}
+    .cards { display:flex; flex-wrap:wrap; gap:1rem; justify-content:center; margin-bottom:2rem;}
+    .card { background:#fff; padding:1.5rem; border-radius:0.75rem; box-shadow:0 4px 12px rgba(0,0,0,0.1); min-width:150px; text-align:center; color:#111; transition: transform 0.2s;}
+    .card h3 { margin:0; font-size:1rem; font-weight:600; color:#555;}
+    .card p { font-size:1.5rem; font-weight:700; margin:0.5rem 0;}
+    #chart-container {background:#fff; padding:1rem; border-radius:0.75rem; margin-bottom:2rem;}
+    table { width:100%; border-collapse:collapse; background:#fff; border-radius:0.5rem; overflow:hidden;}
+    th, td { border:1px solid #ddd; padding:0.5rem; text-align:center;}
+    th { background:#f0f0f0; font-weight:600;}
+    .controls { text-align:center; margin:1rem 0;}
+    .controls button { padding:0.5rem 1rem; margin:0 0.5rem; font-size:1rem; cursor:pointer; border:none; border-radius:0.375rem; background:#36a2eb; color:#fff; transition:0.2s;}
+    .controls button:hover { background:#2580c1;}
+    .date-picker { margin-bottom:1rem; text-align:center;}
+    .date-picker input { padding:0.5rem 1rem; font-size:1rem; border-radius:0.375rem; border:1px solid #ccc;}
+  </style>
+</head>
+<body>
+
+<h1>⚡ Dashboard Listrik MQTT</h1>
+<div class="status" id="mqttStatus">MQTT Status: ❌ Disconnected</div>
+
+<div class="date-picker">
+  Pilih Tanggal: <input type="date" id="datePicker" />
+</div>
+
+<div class="cards">
+  <div class="card" style="background:#4bc0c0;"><h3>Voltage (V)</h3><p id="voltage">-</p></div>
+  <div class="card" style="background:#ff6384;"><h3>Current (A)</h3><p id="current">-</p></div>
+  <div class="card" style="background:#36a2eb;"><h3>Power (W)</h3><p id="power">-</p></div>
+  <div class="card" style="background:#ffce56;"><h3>Energy (kWh)</h3><p id="energy">-</p></div>
+</div>
+
+<div id="chart-container">
+  <canvas id="lineChart"></canvas>
+</div>
+
+<div class="controls">
+  <button onclick="kirim('ON')">Nyalakan</button>
+  <button onclick="kirim('OFF')">Matikan</button>
+</div>
+
+<div>
+  <table id="dataTable">
+    <thead>
+      <tr>
+        <th>Time</th>
+        <th>Voltage (V)</th>
+        <th>Current (A)</th>
+        <th>Power (W)</th>
+        <th>Energy (kWh)</th>
+      </tr>
+    </thead>
+    <tbody>
+    </tbody>
+  </table>
+</div>
+
+<script>
+  // ================= MQTT CONFIG =================
+  const host = "3f9763aac9624358808fabe983c3d83c.s1.eu.hivemq.cloud";
+  const port = 8884;
+  const username = "Cekitet23";
+  const password = "Matahariku23";
+  const clientId = "dashboard-" + Math.floor(Math.random()*10000);
+
+  const client = new Paho.MQTT.Client(`wss://${host}:${port}/mqtt`, clientId);
+
+  // ================= Chart Setup =================
+  let chartLabels = [];
+  let chartData = { Voltage: [], Current: [], Power: [], Energy: [] };
+  const maxPoints = 50;
+
+  const lineChart = new Chart(document.getElementById("lineChart"), {
+    type: 'line',
+    data: {
+      labels: chartLabels,
+      datasets: [
+        { label: "Voltage", data: chartData.Voltage, borderColor: "#4bc0c0", backgroundColor:"#4bc0c033", tension:0.3, fill:true },
+        { label: "Current", data: chartData.Current, borderColor: "#ff6384", backgroundColor:"#ff638433", tension:0.3, fill:true },
+        { label: "Power", data: chartData.Power, borderColor: "#36a2eb", backgroundColor:"#36a2eb33", tension:0.3, fill:true },
+        { label: "Energy", data: chartData.Energy, borderColor: "#ffce56", backgroundColor:"#ffce5633", tension:0.3, fill:true },
+      ]
+    },
+    options: {
+      responsive:true,
+      plugins: { tooltip: { mode: 'index', intersect: false }, legend:{ position:'top' } },
+      interaction: { mode:'nearest', axis:'x', intersect:false }
+    }
+  });
+
+  function updateChart(time, voltage, current, power, energy){
+    chartLabels.push(time);
+    chartData.Voltage.push(voltage);
+    chartData.Current.push(current);
+    chartData.Power.push(power);
+    chartData.Energy.push(energy);
+    if(chartLabels.length>maxPoints){
+      chartLabels.shift(); chartData.Voltage.shift(); chartData.Current.shift(); chartData.Power.shift(); chartData.Energy.shift();
+    }
+    lineChart.update();
+  }
+
+  function updateTable(time, voltage, current, power, energy){
+    const tbody = document.querySelector("#dataTable tbody");
+    const row = document.createElement("tr");
+    row.innerHTML = `<td>${time}</td><td>${voltage}</td><td>${current}</td><td>${power}</td><td>${energy}</td>`;
+    tbody.appendChild(row);
+    if(tbody.rows.length>maxPoints) tbody.deleteRow(0);
+  }
+
+  // ================= MQTT CALLBACK =================
+  client.onConnectionLost = function(responseObject) {
+    console.log("Connection lost:", responseObject.errorMessage);
+    document.getElementById("mqttStatus").innerText = "MQTT Status: ❌ Disconnected";
+    setTimeout(connectMQTT, 3000); // reconnect otomatis
+  };
+
+  client.onMessageArrived = function(message){
+    const topic = message.destinationName;
+    const value = parseFloat(message.payloadString);
+    const time = new Date().toLocaleTimeString();
+
+    switch(topic){
+      case "Voltage210534615623": document.getElementById("voltage").innerText=value; break;
+      case "Current210534615623": document.getElementById("current").innerText=value; break;
+      case "Power210534615623": document.getElementById("power").innerText=value; break;
+      case "Energy210534615623": document.getElementById("energy").innerText=value; break;
+    }
+
+    updateChart(time,
+      document.getElementById("voltage").innerText,
+      document.getElementById("current").innerText,
+      document.getElementById("power").innerText,
+      document.getElementById("energy").innerText
+    );
+    updateTable(time,
+      document.getElementById("voltage").innerText,
+      document.getElementById("current").innerText,
+      document.getElementById("power").innerText,
+      document.getElementById("energy").innerText
+    );
+  };
+
+  // ================= CONNECT FUNCTION =================
+  function connectMQTT(){
+    client.connect({
+      useSSL:true,
+      userName: username,
+      password: password,
+      onSuccess: function(){
+        console.log("✅ Connected to HiveMQ Cloud");
+        document.getElementById("mqttStatus").innerText = "MQTT Status: ✅ Connected";
+        ["Voltage210534615623","Current210534615623","Power210534615623","Energy210534615623"].forEach(t=>client.subscribe(t));
+      },
+      onFailure:function(e){
+        console.log("❌ Failed to connect:", e.errorMessage);
+        document.getElementById("mqttStatus").innerText = "MQTT Status: ❌ Failed";
+        setTimeout(connectMQTT, 3000); // retry otomatis
+      }
+    });
+  }
+  connectMQTT();
+
+  function kirim(pesan){
+    const msg = new Paho.MQTT.Message(pesan);
+    msg.destinationName = "lamp/control";
+    client.send(msg);
+    console.log("Mengirim:", pesan);
+  }
+
+  // ================= PILIH TANGGAL =================
+  const datePicker = document.getElementById("datePicker");
+  datePicker.value = new Date().toISOString().split("T")[0];
+  datePicker.addEventListener("change", ()=>{
+    chartLabels.length=0;
+    chartData.Voltage.length=0;
+    chartData.Current.length=0;
+    chartData.Power.length=0;
+    chartData.Energy.length=0;
+    lineChart.update();
+    document.querySelector("#dataTable tbody").innerHTML="";
+  });
+</script>
+
+</body>
+</html>
